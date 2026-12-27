@@ -1,0 +1,49 @@
+rules_version = '2';
+// E-CENSORAT TCHAADA : règles de sécurité Cloud Firestore (à publier dans la console Firebase > Firestore > Règles).
+// Principe : aucun accès sans compte connecté ET sans profil actif dans users/{uid} (créé par le Censeur dans la console).
+// Ces règles sont la SEULE vraie protection des données : le code de l'application ne suffit pas.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function connecte() { return request.auth != null; }
+    function profilExiste() { return connecte() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function profil() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function actif() { return profilExiste() && profil().actif == true; }
+    function role() { return profil().role; }
+    function parmi(liste) { return actif() && role() in liste; }
+
+    // Profil : chacun lit uniquement le sien. Aucune écriture depuis l'application (le Censeur gère les profils dans la console).
+    match /users/{uid} {
+      allow read: if connecte() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Registres : documents « store/<registre>__meta » et « store/<registre>__000, 001… » (blocs de données).
+    match /store/{docId} {
+      // registre des élèves, fiches, propositions
+      allow read:  if docId.matches('reg__.*') && parmi(['censeur','directeur','admin','surveillance','enseignant']);
+      allow write: if docId.matches('reg__.*') && parmi(['censeur','directeur','admin']) && ecritureValide();
+
+      // registre des enseignants et affectations
+      allow read:  if docId.matches('ens__.*') && parmi(['censeur','directeur','admin','surveillance','enseignant']);
+      allow write: if docId.matches('ens__.*') && parmi(['censeur','admin']) && ecritureValide();
+
+      // matières, coefficients, charges horaires
+      allow read:  if docId.matches('(coef|chh)__.*') && parmi(['censeur','directeur','admin']);
+      allow write: if docId.matches('(coef|chh)__.*') && parmi(['censeur','admin']) && ecritureValide();
+
+      // absences et retards
+      allow read:  if docId.matches('abs__.*') && parmi(['censeur','directeur','surveillance','enseignant']);
+      allow write: if docId.matches('abs__.*') && parmi(['censeur','surveillance','enseignant']) && ecritureValide();
+    }
+
+    // Forme des documents écrits : bloc de données {d,i,v} ou métadonnées {n,version,par,nom,at}
+    function ecritureValide() {
+      return request.resource.data.keys().hasOnly(['d','i','v','n','version','par','nom','at'])
+          && (!('par' in request.resource.data) || request.resource.data.par == request.auth.uid);
+    }
+
+    // Tout le reste est interdit.
+    match /{document=**} { allow read, write: if false; }
+  }
+}
